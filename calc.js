@@ -1,7 +1,7 @@
 /*
  * J_Phantom_Gear 計算の心臓部（ページと Google の受け口の両方で同じ物を使う）
  *  - recalculateAll : app.py の recalculate_all を1行ずつ移したもの（今のアプリと1円も違わないことを試験で確かめる）
- *  - computeReward  : 2026-11-12 本人の決まりの成功報酬（同じ日はまとめる・プラスに出た分だけ報酬・損は残債として積む）
+ *  - computeReward  : 成功報酬＝前の精算から今までの確定損益の合計がプラスの分×15%（マイナスの間は0円で ▲ に出す・2026-12-22 ダンナの決めで直した）
  */
 var JPG = (function () {
   'use strict';
@@ -209,12 +209,12 @@ var JPG = (function () {
     return { portfolio: portfolio, logs: processed, after: after, pre: pre };
   }
 
-  // ---- 新しい成功報酬（2026-11-12 本人の決まり） ----
-  // ・データ調整＝一番最初の残債（日付に関係なく最初に置く）
-  // ・同じ日の確定損益はまとめて1日分
-  // ・日ごとに 残債＋その日の分 がプラスに出たら、出た分が報酬の元（15%）→ 残債は0に戻す。マイナスなら▲として積む
+  // ---- 成功報酬（2026-12-22 ダンナの決めで数え方を直した・中身は computeReward の上の説明） ----
+  // ・データ調整＝一番最初の合計に入れる（日付に関係なく最初に置く）
+  // ・精算（支払い完了）するまでは確定損益をずっと足し引きし、合計がプラスの分の15%が報酬・マイナスの分は ▲
+  // ・報酬精算（支払い完了）＝払った分を合計から引く＝プラスの所で払えば0から次が始まる
   // ・恩株を受領した銘柄は、受領の後の損益を外す（その銘柄を全部手放したら、次に買った分から対象に戻す）
-  // ・報酬精算（支払い完了）は「払った」の記録だけ＝残債は動かさない
+  // ・前の形（2026-11-12〜12-22）＝プラスの日に報酬を固め、後の損は精算していなくても減らさず ▲ に積むだけだった
   function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
 
   // ---- 恩株と別口（2026-11-15 本人の決まり・別の目の指摘で作り直し） ----
@@ -293,21 +293,28 @@ var JPG = (function () {
     return { rows: rows, lots: lots };
   }
 
+  // 成功報酬（2026-12-22 ダンナの決めで数え方を直した＝前の 11/12 の形を置き換え）
+  //  ・精算（支払い完了）するまでは、確定損益をずっと足し引きする（プラスは足す・マイナスは減らす）
+  //  ・報酬＝（前の精算から今までの合計＋前からの ▲）がプラスの分 × 15%。マイナスの間は報酬0円で、その分を ▲ 合計に出す
+  //  ・プラスの所で精算したら0になり、そこから次が始まる（精算しないで次へ進んだら、その後の損は合計の利益から減らす）
+  //  ・前の形＝プラスの日に報酬を固め、その後の損は精算していなくても減らさず ▲ に積むだけ＝ダンナ「それは合計の利益から減らしてほしい」
+  //  ・変えていない所＝確定した損益だけ（含み損益・手数料は入れない）・恩株の分は外す・データ調整は最初から合計に入る
+  //  ・同じ日の確定損益は timeline で1日分にまとめる（見せる用・合計は順番に関係なく同じ）
   function computeReward(res) {
     var plogs = res.logs;
     var LT = computeLots(res);
-    var start = 0, startDates = [];
+    var start = 0;
     var days = []; var dayIndex = {};
     var excluded = [];
-    var paidBase = 0, payments = [];
+    var paidBase = 0, payments = [], paidByDate = {};
     for (var i = 0; i < plogs.length; i++) {
       var l = plogs[i], k = l['区分'], code = pyStr(l['証券コード']).trim(), pl = num(l['確定損益']);
       var d = String(l['日付']);
       if (k === '恩株精算') continue;
-      if (k === 'データ調整') { start += pl; startDates.push(d); continue; }
+      if (k === 'データ調整') { start += pl; continue; }
       if (k === '報酬精算') {
         if (pyTruthy(getOr(l, 'ボーナス', false))) { payments.push({ date: d, base: -pl, bonus: true }); }
-        else { paidBase += -pl; payments.push({ date: d, base: -pl, bonus: false }); }
+        else { paidBase += -pl; payments.push({ date: d, base: -pl, bonus: false }); paidByDate[d] = (paidByDate[d] || 0) + (-pl); }
         continue;
       }
       var sh = LT.rows[i];
@@ -319,19 +326,25 @@ var JPG = (function () {
       if (!Object.prototype.hasOwnProperty.call(dayIndex, d)) { dayIndex[d] = days.length; days.push({ date: d, pl: 0, items: [] }); }
       var day = days[dayIndex[d]]; day.pl += pl; day.items.push({ code: code, name: l['銘柄名'], kind: k, pl: pl });
     }
-    var B = start, earnedBase = 0, events = [], timeline = [];
-    if (B > 0) { earnedBase += B; events.push({ date: startDates[0] || '', base: B, start: true }); B = 0; }
-    for (var j = 0; j < days.length; j++) {
-      var dd = days[j]; var before = B;
-      B += dd.pl;
-      var base = 0;
-      if (B > 0) { base = B; earnedBase += B; events.push({ date: dd.date, base: B, dayPl: dd.pl }); B = 0; }
-      timeline.push({ date: dd.date, dayPl: dd.pl, before: before, after: B, base: base, items: dd.items });
+    // 日付の順に「その日の損益を足す → その日の精算を引く」（精算はその日の取引の後に押す前提＝見せる用の before/after だけに効く）
+    var dates = days.map(function (x) { return x.date; });
+    Object.keys(paidByDate).forEach(function (pd) { if (!Object.prototype.hasOwnProperty.call(dayIndex, pd)) dates.push(pd); });
+    dates.sort(function (a, b) { return a < b ? -1 : a > b ? 1 : 0; });
+    var S = start, events = [], timeline = [];
+    for (var j = 0; j < dates.length; j++) {
+      var dt = dates[j], dd = Object.prototype.hasOwnProperty.call(dayIndex, dt) ? days[dayIndex[dt]] : null;
+      var before = S, dayPl = dd ? dd.pl : 0, paid = paidByDate[dt] || 0;
+      S += dayPl; S -= paid;
+      if (paid) events.push({ date: dt, base: paid, paid: true });   // events＝精算した日（前の形の「報酬を固めた日」ではない）
+      timeline.push({ date: dt, dayPl: dayPl, before: before, after: S, paid: paid, items: dd ? dd.items : [] });
     }
+    var unpaidBase = S > 0 ? S : 0;      // 前の精算からの合計がプラスの分＝成功報酬合計金額の元
+    var balance = S < 0 ? S : 0;         // ▲ 合計＝前の精算からの合計がマイナスの分
+    var earnedBase = paidBase + unpaidBase;
     var settledNow = Object.keys(LT.lots).filter(function (c) { return LT.lots[c].bonusQty > 0; });
     return {
-      start: start, balance: B, earnedBase: earnedBase, earned: earnedBase * RATE,
-      paidBase: paidBase, unpaidBase: earnedBase - paidBase, unpaid: (earnedBase - paidBase) * RATE,
+      start: start, net: S, balance: balance, earnedBase: earnedBase, earned: earnedBase * RATE,
+      paidBase: paidBase, unpaidBase: unpaidBase, unpaid: unpaidBase * RATE,
       events: events, timeline: timeline, excluded: excluded, payments: payments, settledCodes: settledNow,
       lots: LT.lots, lotRows: LT.rows
     };
