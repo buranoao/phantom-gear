@@ -64,6 +64,10 @@ button,input,select{font:inherit; color:inherit}
 .hero .big.plus{text-shadow:0 0 28px rgba(255,99,99,.45)}
 .hero .big.minus{text-shadow:0 0 28px rgba(88,166,255,.45)}
 .hero .big .cur{font-size:30px; margin:0 2px}
+.hero .tot{display:flex; justify-content:center; align-items:baseline; flex-wrap:wrap; gap:4px 12px; margin-top:12px; padding-top:12px; border-top:1px solid var(--line)}
+.hero .tot .tl{font-size:15px; color:var(--sub); letter-spacing:.04em; white-space:nowrap}
+.hero .tot .tv{font-family:var(--num); font-weight:700; font-size:30px; line-height:1.1; white-space:nowrap}
+.hero .tot .tv .cur{font-size:18px; margin:0 2px}
 
 .rows{display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px 12px; align-items:baseline; margin:0}
 .rows dt{color:var(--sub)} .rows dd{margin:0; text-align:right; font-family:var(--num); font-weight:700; font-size:22px}
@@ -286,6 +290,7 @@ body.noscroll{overflow:hidden}
     <div class="card hero">
       <div class="label">確定損益</div>
       <div class="big" id="yearPl"></div>
+      <div class="tot"><span class="tl">プラマイのトータル</span><span class="tv" id="totalPl"></span></div>
     </div>
     <div class="card">
       <h2>📊 現在のポートフォリオ</h2>
@@ -537,14 +542,19 @@ body.noscroll{overflow:hidden}
     state.rows = res.logs.map(function (l, i) { var s = sigOf(l); var n = seenSig[s] || 0; seenSig[s] = n + 1; l.__r = i; return { l: l, sig: s, nth: n }; });
     state.sigCount = seenSig;   // 同じ名札の行の数（受け口の数と違えば、受け口が断る）
     var pls = res.logs.filter(function (l) { return NOT_PL.indexOf(l['区分']) < 0; });
-    var year = pls.reduce(function (s, l) { return s + Number(l['確定損益'] || 0); }, 0);
+    var year = pls.reduce(function (s, l) { return s + Number(l['確定損益'] || 0); }, 0);   // プラマイのトータル＝記録を取った日からの全部
+    // 確定損益（大きな数字）＝前の精算（成功報酬の支払い完了）の日より後だけ＝精算したら0から数え直す（2026-12-23 ダンナの決め）
+    // 精算はその日の取引の後に押す前提＝成功報酬の数え方（calc.js の computeReward）と同じ切れ目。恩株ボーナスの支払いは切れ目にしない
+    var lastPay = (R.payments || []).reduce(function (m, p) { var d = String(p.date).slice(0, 10); return !p.bonus && d > m ? d : m; }, '');
+    var sincePay = pls.reduce(function (s, l) { return String(l['日付']).slice(0, 10) > lastPay ? s + Number(l['確定損益'] || 0) : s; }, 0);
 
     $('asof').textContent = '株の収支' + (data.updatedAt ? '・' + data.updatedAt.replace(/^\d{4}-(\d{2})-(\d{2})/, function (_, a, b) { return Number(a) + '月' + Number(b) + '日'; }) + ' 時点' : '');
     $('role').textContent = state.role === 'owner' ? '記録できる' : '見るだけ';
     $('role').className = 'role' + (state.role === 'owner' ? '' : ' wife');
 
     // まとめ
-    var y = $('yearPl'); y.innerHTML = esc(sgn(Math.round(year), true)) + '<span class="cur">¥</span>' + esc(comma(year)); y.className = 'big ' + cls(year);
+    var y = $('yearPl'); y.innerHTML = esc(sgn(Math.round(sincePay), true)) + '<span class="cur">¥</span>' + esc(comma(sincePay)); y.className = 'big ' + cls(Math.round(sincePay));
+    var t = $('totalPl'); t.innerHTML = esc(sgn(Math.round(year), true)) + '<span class="cur">¥</span>' + esc(comma(year)); t.className = 'tv ' + cls(Math.round(year));
     money($('rwEarned'), R.earned); money($('rwPaid'), R.paidBase * JPG.RATE); money($('rwUnpaid'), R.unpaid);
     // ▲ 合計＝損を積んだ分（前の「今の残債」・2026-11-15 本人「債務みたいでいらつくので　▲ 合計　にして青字で」）
     $('rwDebt').textContent = R.balance < 0 ? '▲¥' + comma(R.balance) : '¥0'; $('rwDebt').className = 'minus';
